@@ -321,6 +321,8 @@ class MediaExtractor:
             js_runtimes["deno"] = {}
         if shutil.which("node"):
             js_runtimes["node"] = {}
+        if shutil.which("qjs"):  # QuickJS, which the Android app ships
+            js_runtimes["quickjs"] = {}
         if js_runtimes:
             ydl_opts["js_runtimes"] = js_runtimes
         if extra_opts:

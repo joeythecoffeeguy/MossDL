@@ -18,13 +18,9 @@ pub(super) fn candidate(url: &str) -> bool {
 // Restrict the fast path to plain files. Ambiguous pages and compound formats
 // need the provider, media, or archive pipeline.
 pub(super) fn file_name(name: &str) -> bool {
-    let archive = cfg!(feature = "archive-files")
-        && name.rsplit_once('.').is_some_and(|(_, e)| {
-            matches!(e.to_ascii_lowercase().as_str(), "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst")
-        });
     !name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
         && !name.chars().any(char::is_control)
-        && (archive || matches!(
+        && matches!(
             name.rsplit_once('.')
                 .map(|(_, e)| e.to_ascii_lowercase())
                 .as_deref(),
@@ -71,7 +67,7 @@ pub(super) fn file_name(name: &str) -> bool {
                     | "safetensors"
                     | "gguf"
             )
-        ))
+        )
 }
 
 impl RustDirectTransferHost {
@@ -149,12 +145,11 @@ impl RustDirectTransferHost {
                 let mime = ct.to_ascii_lowercase();
                 mime.contains("mpegurl")
                     || mime.contains("dash+xml")
-                    || (!cfg!(feature = "archive-files")
-                        && (mime.contains("zip")
-                            || mime.contains("rar")
-                            || mime.contains("7z-compressed")
-                            || mime.contains("x-tar")
-                            || mime.contains("tar+")))
+                    || mime.contains("zip")
+                    || mime.contains("rar")
+                    || mime.contains("7z-compressed")
+                    || mime.contains("x-tar")
+                    || mime.contains("tar+")
             })
         {
             return fallback("direct_unsupported_content");

@@ -12,8 +12,6 @@ path = "src/bin/mossdl_mcp.rs"
 [features]
 default = []
 direct-http = ["dep:reqwest"]
-# For builds with no Python engine: plain archive links download as ordinary files.
-archive-files = []
 
 [dependencies]
 mossdl-file-types = { path = "../file-types" }

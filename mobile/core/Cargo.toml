@@ -7,7 +7,6 @@ license = "GPL-3.0-or-later"
 edition = "2021"
 
 [dependencies]
-mossdl-control-plane = { path = "../../src-tauri/crates/control-plane", features = ["direct-http", "archive-files"] }
 serde_json = "1"
 
 [dev-dependencies]

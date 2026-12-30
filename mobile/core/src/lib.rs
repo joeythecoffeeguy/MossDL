@@ -1,114 +1,106 @@
-//! MossDL on a phone: the same control plane and transfer-core as the desktop app,
-//! without the Python engine. Anything the control plane would hand to Python is
-//! refused here with a plain explanation.
-use mossdl_control_plane::control_plane::router::{RouteDecision, RustControlPlane};
+//! MossDL on a phone: the desktop app's Python engine and transfer-core, driven
+//! by the same JSON-RPC calls.
+mod engine;
+
+pub use engine::Launch;
+use engine::Process;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct Engine {
-    plane: RustControlPlane,
+    process: Process,
     download_dir: PathBuf,
-    /// Downloads waiting for a free slot. On desktop the Python scheduler does this.
-    waiting: Mutex<BTreeSet<String>>,
+    configured: AtomicBool,
 }
 
+/// States in which the engine has nothing left to do by itself.
+const RESTING: [&str; 5] = ["paused", "completed", "failed", "needs_user", "canceled"];
+
 impl Engine {
-    pub fn new(data_dir: PathBuf, download_dir: PathBuf, transfer_core: PathBuf) -> Self {
-        let plane = RustControlPlane::new(data_dir, Arc::new(|_, _| {}), Arc::new(|_| {}));
-        plane.set_transfer_core(transfer_core);
-        Self { plane, download_dir, waiting: Mutex::default() }
+    pub fn new(launch: Launch, download_dir: PathBuf) -> Self {
+        Self { process: Process::new(launch), download_dir, configured: AtomicBool::new(false) }
     }
 
-    fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        match self.plane.try_handle_native(method, &params, false)? {
-            RouteDecision::Handled(value) => Ok(value),
-            RouteDecision::ForwardToPython { reason } => Err(explain(reason)),
+    fn configure(&self) -> Result<(), String> {
+        if self.configured.load(Ordering::Acquire) {
+            return Ok(());
         }
+        // There is no archive extractor on the phone, so leave archives as they are.
+        let settings = json!({ "settings": { "general": { "autoExtractArchives": false } } });
+        self.process.call("ui_settings_update", settings)?;
+        self.configured.store(true, Ordering::Release);
+        Ok(())
     }
 
-    /// Add a link and start it.
-    pub fn add(&self, url: &str) -> Result<(), String> {
+    /// Add a link. `audio_only` and `max_height` apply to video and music sites.
+    pub fn add(&self, url: &str, audio_only: bool, max_height: &str) -> Result<(), String> {
         std::fs::create_dir_all(&self.download_dir).map_err(|e| format!("Cannot use the download folder: {e}"))?;
-        let task = self.call("add_task", json!({ "url": url.trim(), "destination": self.download_dir }))?;
-        let id = task["id"].as_str().ok_or("The download was not created.")?;
-        self.start("download_task", id)
+        self.configure()?;
+        let media = json!({
+            "mediaMode": if audio_only { "audio_only" } else { "video_audio" },
+            "mediaMaxResolution": max_height,
+        });
+        let params = json!({ "url": url.trim(), "destination": self.download_dir, "media_options": media });
+        self.process.call("add_task", params).map(drop)
     }
 
     pub fn resume(&self, id: &str) -> Result<(), String> {
-        self.start("resume_task", id)
-    }
-
-    fn start(&self, method: &str, id: &str) -> Result<(), String> {
-        let mut waiting = self.waiting.lock().unwrap_or_else(|p| p.into_inner());
-        match self.plane.try_handle_native(method, &json!({ "id": id }), false)? {
-            RouteDecision::ForwardToPython { reason: "direct_scheduler_policy" } => {
-                waiting.insert(id.to_owned());
-                Ok(())
-            }
-            RouteDecision::ForwardToPython { reason } => Err(explain(reason)),
-            RouteDecision::Handled(_) => {
-                waiting.remove(id);
-                Ok(())
-            }
-        }
+        self.process.call("resume_task", json!({ "id": id })).map(drop)
     }
 
     pub fn pause(&self, id: &str) -> Result<(), String> {
-        if self.waiting.lock().unwrap_or_else(|p| p.into_inner()).remove(id) {
-            return Ok(());
-        }
-        self.call("pause_task", json!({ "id": id })).map(drop)
+        self.process.call("pause_task", json!({ "id": id })).map(drop)
     }
 
     pub fn remove(&self, id: &str, delete_files: bool) -> Result<(), String> {
-        self.waiting.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-        let reply = self.call("delete_task", json!({ "ids": [id], "delete_files": delete_files }))?;
+        let reply = self.process.call("delete_task", json!({ "ids": [id], "delete_files": delete_files }))?;
         match reply["skipped"][0]["reason"].as_str() {
             Some(reason) => Err(reason.to_owned()),
             None => Ok(()),
         }
     }
 
-    /// Every download, newest state, with `waiting` set on queued ones.
+    /// Every download, oldest first.
     pub fn list(&self) -> Result<Vec<Value>, String> {
-        let mut tasks = self.call("list_tasks", json!({}))?.as_array().cloned().unwrap_or_default();
-        let waiting = self.waiting.lock().unwrap_or_else(|p| p.into_inner());
+        let mut tasks = self.process.call("list_tasks", json!({}))?.as_array().cloned().unwrap_or_default();
         for task in &mut tasks {
-            task["waiting"] = json!(task["id"].as_str().is_some_and(|id| waiting.contains(id)));
-            // Shared storage hides files another install left behind, so the name looks free.
-            if task["error"].as_str().is_some_and(|e| e.contains("(os error 17)")) {
-                task["error"] = json!("A leftover file has this name. Delete it from Download/MossDL, then tap Resume.");
+            if let Some(error) = task["error"].as_str() {
+                task["error"] = json!(explain(error));
             }
         }
         Ok(tasks)
     }
 
-    /// Start waiting downloads when a slot is free, and say how many are running or waiting.
-    pub fn tick(&self) -> usize {
-        let queued: Vec<String> = self.waiting.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
-        for id in queued {
-            if let Err(err) = self.start("resume_task", &id) {
-                eprintln!("[mobile] waiting download {id} was dropped: {err}");
-                self.waiting.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
-            }
+    /// How many downloads are still in progress or waiting their turn.
+    pub fn busy(&self) -> Result<usize, String> {
+        let tasks = self.list()?;
+        Ok(tasks.iter().filter(|t| !RESTING.contains(&t["state"].as_str().unwrap_or(""))).count())
+    }
+
+    /// Start, or report on, the engine's own yt-dlp updater.
+    pub fn update(&self, start: bool) -> Result<Value, String> {
+        let action = if start { "update" } else { "status" };
+        let status = self.process.call("media_components", json!({ "action": action }))?;
+        // A downloaded update applies when the engine starts again. Wait until it is idle.
+        if status["restart"] == true && status["running"] == false && self.busy()? == 0 {
+            self.process.stop();
+            self.configured.store(false, Ordering::Release);
         }
-        let running = self.list().map_or(0, |tasks| tasks.iter().filter(|t| t["state"] == "downloading").count());
-        running + self.waiting.lock().unwrap_or_else(|p| p.into_inner()).len()
+        Ok(status)
     }
 }
 
-fn explain(reason: &str) -> String {
-    match reason {
-        "provider_or_non_file" => "This version only downloads direct file links. Pages, video sites and file hosts are not supported yet.",
-        "direct_unsupported_content" => "The link leads to a web page or stream, not a file. That is not supported yet.",
-        "direct_probe_failed" => "The server did not offer this file. Check the link.",
-        "direct_probe_timeout" => "The server took too long to answer. Try again.",
-        "direct_core_unavailable" => "The download engine could not start on this phone.",
-        "duplicate_task" => "This link is already in the list.",
-        "duplicate_destination" => "A file with this name is already in the MossDL folder.",
-        other => return format!("Not supported on the phone yet ({other})."),
+/// Plainer words for errors a phone user is likely to meet.
+fn explain(error: &str) -> String {
+    if error.contains("(os error 17)") {
+        // Shared storage hides files another install left behind, so the name looks free.
+        "A leftover file has this name. Delete it from Download/MossDL, then tap Resume.".into()
+    } else if error.starts_with("THROTTLED:") {
+        "The site refused the download. Wait a little, then tap Resume.".into()
+    } else if error.contains("not a bot") {
+        "YouTube is asking to sign in from this network. Try another network, or later.".into()
+    } else {
+        error.to_owned()
     }
-    .to_owned()
 }

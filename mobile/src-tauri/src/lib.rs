@@ -1,4 +1,6 @@
 //! The Android shell around `mossdl-mobile-core`.
+mod runtime;
+
 use mossdl_mobile_core::Engine;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -23,9 +25,9 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
 }
 
 #[tauri::command]
-async fn add(engine: Shared<'_>, url: String) -> Result<(), String> {
+async fn add(engine: Shared<'_>, url: String, audio_only: bool, max_height: String) -> Result<(), String> {
     let engine = engine.inner().clone();
-    blocking(move || engine.add(&url)).await
+    blocking(move || engine.add(&url, audio_only, &max_height)).await
 }
 
 #[tauri::command]
@@ -52,6 +54,12 @@ async fn remove(engine: Shared<'_>, id: String, delete_files: bool) -> Result<()
     blocking(move || engine.remove(&id, delete_files)).await
 }
 
+#[tauri::command]
+async fn update_engine(engine: Shared<'_>, start: bool) -> Result<Value, String> {
+    let engine = engine.inner().clone();
+    blocking(move || engine.update(start)).await
+}
+
 /// A link another app shared to MossDL; MainActivity leaves it in this file.
 #[tauri::command]
 fn take_shared(app: tauri::AppHandle) -> Option<String> {
@@ -70,24 +78,28 @@ pub fn run() {
             let downloads = std::fs::read_to_string(data.join("download_dir.txt"))
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| data.join("downloads"));
-            let core = native_library_dir()?.join("libtransfer_core.so");
-            let engine = Arc::new(Engine::new(data.clone(), downloads, core));
+            let launch = runtime::prepare(&data, &native_library_dir()?)?;
+            let engine = Arc::new(Engine::new(launch, downloads));
             app.manage(engine.clone());
             // The foreground service reads this count to know when to stop.
             std::thread::spawn(move || loop {
-                let busy = engine.tick();
-                // Replaced in one step, so the service never reads a half-written count.
-                let next = data.join("active.next");
-                let written = std::fs::write(&next, busy.to_string())
-                    .and_then(|()| std::fs::rename(&next, data.join("active")));
-                if let Err(err) = written {
-                    eprintln!("[mobile] cannot record activity: {err}");
+                match engine.busy() {
+                    Ok(busy) => {
+                        // Replaced in one step, so the service never reads a half-written count.
+                        let next = data.join("active.next");
+                        let written = std::fs::write(&next, busy.to_string())
+                            .and_then(|()| std::fs::rename(&next, data.join("active")));
+                        if let Err(err) = written {
+                            eprintln!("[mobile] cannot record activity: {err}");
+                        }
+                    }
+                    Err(err) => eprintln!("[mobile] cannot read activity: {err}"),
                 }
                 std::thread::sleep(Duration::from_secs(1));
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![add, list, pause, resume, remove, take_shared])
+        .invoke_handler(tauri::generate_handler![add, list, pause, resume, remove, update_engine, take_shared])
         .run(tauri::generate_context!())
         .expect("MossDL could not start");
 }

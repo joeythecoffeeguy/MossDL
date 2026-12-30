@@ -14,7 +14,9 @@ rustup target add "$triple"
 bin="$NDK_HOME/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin"
 var="$(echo "$triple" | tr '-' '_')"
 export "CC_$var=$bin/${triple}30-clang" "AR_$var=$bin/llvm-ar"
-export "CARGO_TARGET_$(echo "$var" | tr '[:lower:]' '[:upper:]')_LINKER=$bin/${triple}30-clang"
+upper="$(echo "$var" | tr '[:lower:]' '[:upper:]')"
+export "CARGO_TARGET_${upper}_LINKER=$bin/${triple}30-clang"
+export "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
 
 # The engine is shipped as a "library" so Android unpacks it where it may be run.
 target="${CARGO_TARGET_DIR:-$PWD/../src-tauri/target}"
@@ -22,5 +24,9 @@ CARGO_TARGET_DIR="$target" cargo build --release --locked --manifest-path ../src
 libs="src-tauri/gen/android/app/src/main/jniLibs/$abi"
 mkdir -p "$libs"
 cp "$target/$triple/release/transfer-core" "$libs/libtransfer_core.so"
+
+scripts/build-natives.sh "$arch"
+# One architecture per APK: drop what the last build left for the other.
+for other in src-tauri/gen/android/app/src/main/jniLibs/*; do [ "$other" = "$libs" ] || rm -rf "$other"; done
 
 npx tauri android build --apk --target "$arch"

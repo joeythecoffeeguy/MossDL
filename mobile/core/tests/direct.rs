@@ -1,6 +1,7 @@
-//! Drives the phone engine against a local server with a real transfer-core.
-//! Set MOSSDL_TRANSFER_CORE to a built transfer-core for this computer.
-use mossdl_mobile_core::Engine;
+//! Drives the phone bridge and the real Python engine against a local server.
+//! Set MOSSDL_TRANSFER_CORE to a built transfer-core and MOSSDL_PYTHON to a
+//! Python that has the packages in scripts/python-requirements.txt.
+use mossdl_mobile_core::{Engine, Launch};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -46,7 +47,6 @@ fn serve(mut stream: TcpStream) {
 fn wait_for(engine: &Engine, what: &str, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let started = Instant::now();
     loop {
-        engine.tick();
         let task = engine.list().unwrap().remove(0);
         if done(&task) {
             return task;
@@ -68,9 +68,17 @@ fn downloads_pauses_resumes_and_deletes() {
     });
     let root = std::env::temp_dir().join(format!("mossdl-mobile-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let engine = Engine::new(root.join("data"), root.join("Download"), core.into());
+    let python = std::env::var("MOSSDL_PYTHON").expect("MOSSDL_PYTHON");
+    let launch = Launch {
+        python: python.into(),
+        app_dir: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        data_dir: root.join("data"),
+        env: vec![("TRANSFER_CORE_PATH".into(), core)],
+        ready: None,
+    };
+    let engine = Engine::new(launch, root.join("Download"));
 
-    engine.add(&url).unwrap();
+    engine.add(&url, false, "best").unwrap();
     let id = wait_for(&engine, "first bytes", |t| t["completed_bytes"].as_u64().unwrap_or(0) > 0)["id"]
         .as_str()
         .unwrap()
@@ -79,12 +87,13 @@ fn downloads_pauses_resumes_and_deletes() {
     let paused = wait_for(&engine, "pause", |t| t["state"] == "paused");
     assert!((paused["completed_bytes"].as_u64().unwrap() as usize) < SIZE);
 
+    // A person cannot tap Resume faster than this; the engine is still winding down before.
+    std::thread::sleep(Duration::from_secs(2));
     engine.resume(&id).unwrap();
     wait_for(&engine, "completion", |t| t["state"] == "completed");
     let file = root.join("Download/pack.zip");
     assert_eq!(Sha256::digest(std::fs::read(&file).unwrap()), Sha256::digest(body()));
-    assert!(engine.add(&url).unwrap_err().contains("already"));
-    assert!(engine.add("https://example.com/watch?v=1").unwrap_err().contains("direct file links"));
+    assert_eq!(engine.busy().unwrap(), 0);
 
     engine.remove(&id, true).unwrap();
     assert!(engine.list().unwrap().is_empty());

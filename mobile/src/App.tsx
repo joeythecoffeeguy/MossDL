@@ -1,19 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes, formatDuration, formatPercent, formatSpeed } from "../../src/lib/format";
 
 interface Task {
   id: string;
-  display_name: string;
+  display_name: string | null;
+  source_url: string;
   state: string;
   size: number | null;
   completed_bytes: number;
-  speed?: number;
-  speed_bps?: number;
+  speed_bytes_per_second: number;
+  stage: string | null;
   error: string | null;
   paused_reason: string | null;
-  waiting: boolean;
 }
+
+const RESTING = ["paused", "completed", "failed", "needs_user", "canceled"];
+const title = (task: Task) => task.display_name || task.source_url;
 
 const firstLink = (text: string) => text.match(/https?:\/\/\S+/)?.[0];
 
@@ -23,6 +26,11 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Task | null>(null);
+  const [format, setFormat] = useState("best");
+  const [updating, setUpdating] = useState("");
+  // Shared links use whatever format is chosen when they arrive.
+  const chosen = useRef(format);
+  chosen.current = format;
 
   const run = useCallback(async (command: string, args: Record<string, unknown>) => {
     setMessage("");
@@ -38,7 +46,7 @@ export default function App() {
   const add = useCallback(
     async (url: string) => {
       setAdding(true);
-      if (await run("add", { url })) setLink("");
+      if (await run("add", { url, audioOnly: chosen.current === "audio", maxHeight: chosen.current === "audio" ? "best" : chosen.current })) setLink("");
       setAdding(false);
     },
     [run],
@@ -70,6 +78,20 @@ export default function App() {
     };
   }, [add]);
 
+  const update = async () => {
+    setUpdating("Checking for a newer yt-dlp…");
+    try {
+      let status = await invoke<{ running: boolean; restart: boolean; error: string }>("update_engine", { start: true });
+      while (status.running) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        status = await invoke("update_engine", { start: false });
+      }
+      setUpdating(status.error || (status.restart ? "Updated." : "Already up to date."));
+    } catch (error) {
+      setUpdating(String(error));
+    }
+  };
+
   return (
     <main>
       <h1>MossDL</h1>
@@ -86,13 +108,20 @@ export default function App() {
           inputMode="url"
           autoCapitalize="none"
           autoCorrect="off"
-          placeholder="Paste a direct file link"
+          placeholder="Paste a link"
           value={link}
           onChange={(event) => setLink(event.target.value)}
         />
         <button type="submit" disabled={adding || !link.trim()}>
-          {adding ? "Checking…" : "Download"}
+          {adding ? "Adding…" : "Download"}
         </button>
+        <select aria-label="Format for video sites" value={format} onChange={(event) => setFormat(event.target.value)}>
+          <option value="best">Video, best quality</option>
+          <option value="1080">Video, up to 1080p</option>
+          <option value="720">Video, up to 720p</option>
+          <option value="480">Video, up to 480p</option>
+          <option value="audio">Audio only</option>
+        </select>
       </form>
       {message && <p className="message" role="alert">{message}</p>}
       {tasks.length === 0 && <p className="empty">No downloads yet. Files are saved in Download/MossDL.</p>}
@@ -101,9 +130,13 @@ export default function App() {
           <Row key={task.id} task={task} run={run} onRemove={() => setRemoving(task)} />
         ))}
       </ul>
+      <footer>
+        <button onClick={() => void update()}>Update yt-dlp</button>
+        {updating && <small>{updating}</small>}
+      </footer>
       {removing && (
         <div className="sheet" role="dialog" aria-label="Remove download">
-          <strong>{removing.display_name}</strong>
+          <strong>{title(removing)}</strong>
           <button onClick={() => void run("remove", { id: removing.id, deleteFiles: false }).then(() => setRemoving(null))}>
             Remove from list
           </button>
@@ -118,13 +151,14 @@ export default function App() {
 }
 
 function Row({ task, run, onRemove }: { task: Task; run: (c: string, a: Record<string, unknown>) => Promise<boolean>; onRemove: () => void }) {
-  const active = task.state === "downloading" || task.waiting;
-  const speed = task.speed_bps ?? task.speed ?? 0;
+  const active = !RESTING.includes(task.state);
+  const speed = task.speed_bytes_per_second ?? 0;
   const percent = task.size ? formatPercent(task.completed_bytes, task.size) : 0;
-  const status = task.waiting ? "Waiting" : task.state.charAt(0).toUpperCase() + task.state.slice(1);
+  const word = task.state === "queued" ? "waiting" : task.state.replace(/_/g, " ");
+  const status = word.charAt(0).toUpperCase() + word.slice(1);
   return (
     <li className={task.state}>
-      <strong>{task.display_name}</strong>
+      <strong>{title(task)}</strong>
       <progress max={100} value={task.state === "completed" ? 100 : percent} />
       <small>
         {status} · {formatBytes(task.completed_bytes)}
@@ -132,7 +166,7 @@ function Row({ task, run, onRemove }: { task: Task; run: (c: string, a: Record<s
         {task.state === "downloading" && speed > 0 && ` · ${formatSpeed(speed)}`}
         {task.state === "downloading" && speed > 0 && task.size && ` · ${formatDuration((task.size - task.completed_bytes) / speed)} left`}
       </small>
-      {(task.error || task.paused_reason) && <small className="message">{task.error || task.paused_reason}</small>}
+      {task.paused_reason !== "Paused by user" && (task.error || task.paused_reason) && <small className="message">{task.error || task.paused_reason}</small>}
       <div>
         {task.state !== "completed" && (
           <button onClick={() => void run(active ? "pause" : "resume", { id: task.id })}>{active ? "Pause" : "Resume"}</button>
