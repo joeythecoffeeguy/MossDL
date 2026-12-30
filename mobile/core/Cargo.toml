@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "mossdl-mobile-core"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2021"
+
+[dependencies]
+mossdl-control-plane = { path = "../../src-tauri/crates/control-plane", features = ["direct-http", "archive-files"] }
+serde_json = "1"
+
+[dev-dependencies]
+sha2 = "0.10"

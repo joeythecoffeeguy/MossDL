@@ -47,7 +47,9 @@ impl Journal {
 
     pub fn open(path: PathBuf, file: &File, size: u64, identity: String) -> Self {
         let created_ns = creation(file);
-        if !identity.is_empty() && created_ns != 0 {
+        // Android often reports no creation time, so there it cannot be required;
+        // the version tag and file length still have to match.
+        if !identity.is_empty() && (created_ns != 0 || cfg!(target_os = "android")) {
             if let Ok(raw) = fs::read(&path) {
                 if let Ok(mut old) = serde_json::from_slice::<Self>(&raw) {
                     let mut cursor = 0;

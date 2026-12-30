@@ -155,6 +155,19 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client, String> {
     build_client_inner(proxy, false)
 }
 
+/// Every client starts here. On Android this process has no Java VM, which the platform
+/// certificate verifier needs, so the bundled Mozilla roots are used there instead.
+fn client_builder() -> reqwest::ClientBuilder {
+    let builder = Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
+    );
+    builder
+}
+
 /// Build a direct (non-proxied) client bound to a specific IP family for
 /// no-auth 401 fallback on IP-bound signed links (e.g., iCloud Drive shares).
 /// Refuses to run when a proxy is configured so VPN/proxy routes never leak.
@@ -164,7 +177,7 @@ pub fn build_direct_ip_family_client(ipv6: bool) -> Result<Client, String> {
     } else {
         std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
     };
-    Client::builder()
+    client_builder()
         .user_agent("transfer-manager-rust-core/0.1")
         .http1_only()
         .tcp_nodelay(true)
@@ -184,7 +197,7 @@ fn normalize_proxy_url(endpoint: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn build_client_inner(proxy: Option<&str>, allow_h2: bool) -> Result<Client, String> {
-    let mut builder = Client::builder()
+    let mut builder = client_builder()
         .user_agent("transfer-manager-rust-core/0.1")
         .tcp_nodelay(true)
         .pool_max_idle_per_host(64)

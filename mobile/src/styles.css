@@ -1,0 +1,25 @@
+/* MossDL "Evergreen" colours, from the desktop theme list. */
+:root { color-scheme: dark; --base: #101613; --surface: #1c2a22; --accent: #5ecb92; --text: #e8f1ec; --dim: #9fb3a8; --warn: #e2b53f; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--base); color: var(--text); font-family: system-ui, sans-serif; }
+main { padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 16px); }
+h1 { font-size: 22px; margin: 0 0 16px; }
+/* Grids, not flex: `gap` on a flex box needs a newer system browser. */
+form { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+input { min-width: 0; min-height: 48px; border-radius: 12px; border: 1px solid #33483b; background: var(--surface); color: var(--text); padding: 0 12px; font-size: 16px; }
+button { min-height: 48px; padding: 0 16px; border: 0; border-radius: 12px; background: #2b3f33; color: var(--text); font-size: 15px; font-weight: 600; }
+button[type="submit"] { background: var(--accent); color: #0b120e; }
+button:disabled { opacity: 0.5; }
+.danger { background: #5a2b2b; }
+.message { color: var(--warn); }
+.empty, small { color: var(--dim); }
+ul { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 12px; }
+li, .sheet { background: var(--surface); border-radius: 16px; padding: 14px; display: grid; gap: 8px; overflow-wrap: anywhere; }
+li div { display: grid; grid-auto-flow: column; justify-content: start; gap: 8px; }
+progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.sheet { position: fixed; left: 8px; right: 8px; bottom: calc(env(safe-area-inset-bottom) + 8px); box-shadow: 0 0 0 100vmax #000a; }
+
+button {
+  -webkit-user-select: none;
+  user-select: none;
+}

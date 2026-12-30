@@ -1237,9 +1237,21 @@ fn finalize_completed_file(part: &Path, destination: &Path, params: &DownloadPar
                 return Err(format!("cannot publish download: {}", std::io::Error::last_os_error()));
             }
         }
-        #[cfg(not(windows))]
+        // Android's shared storage refuses hard links, so take the name first (which fails
+        // if a file is there) and move the download onto that empty placeholder.
+        #[cfg(target_os = "android")]
+        {
+            std::fs::File::create_new(destination).map_err(|e| format!("cannot publish download: {e}"))?;
+            if let Err(error) = std::fs::rename(part, destination) {
+                if let Err(cleanup) = std::fs::remove_file(destination) {
+                    eprintln!("[PLACEHOLDER_CLEANUP_FAILED] {cleanup}");
+                }
+                return Err(format!("cannot publish download: {error}"));
+            }
+        }
+        #[cfg(not(any(windows, target_os = "android")))]
         std::fs::hard_link(part, destination).map_err(|e| format!("cannot publish download: {e}"))?;
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "android")))]
         if let Err(error) = std::fs::remove_file(part) {
             eprintln!("[PART_CLEANUP_FAILED] {error}");
         }
